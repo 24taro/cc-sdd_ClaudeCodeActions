@@ -1,0 +1,211 @@
+name: Kiro Spec Requirements from Issue
+
+# Issueに "spec-requirements" ラベルが付けられたら、自動的に /kiro:spec-requirements を実行
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write  # 🔑 OIDC認証に必須
+
+jobs:
+  spec-requirements:
+    # "spec-requirements" ラベルが付けられた場合のみ実行
+    if: github.event.label.name == 'spec-requirements'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35  # ⚡ 35分でタイムアウト
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract feature name from Issue
+        id: feature_info
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          # 1. Issue本文から feature-name を抽出を試みる（例: Feature: user-profile-edit）
+          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+
+          # 2. Issue本文に見つからない場合、既存のfeatureブランチから取得
+          if [ -z "$FEATURE_NAME" ]; then
+            echo "Feature name not found in issue body, searching for feature branches..."
+            git fetch origin
+
+            # このIssueに関連するfeatureブランチを探す（最新のものを使用）
+            FEATURE_BRANCH=$(git branch -r | grep 'origin/feature/' | sed 's|.*origin/feature/||' | head -1)
+
+            if [ -n "$FEATURE_BRANCH" ]; then
+              FEATURE_NAME="$FEATURE_BRANCH"
+              echo "Found feature branch: feature/${FEATURE_NAME}"
+            else
+              echo "::error::Feature name not found. Please ensure spec-init has been run, or add 'Feature: <feature-name>' to the issue body."
+              exit 1
+            fi
+          fi
+
+          echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Using feature name: ${FEATURE_NAME}"
+
+      - name: Checkout feature branch
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          git fetch origin
+          git checkout feature/${FEATURE_NAME} || git checkout -b feature/${FEATURE_NAME}
+          git pull origin feature/${FEATURE_NAME} || true
+
+      - name: Run Claude Code - Kiro Spec Requirements
+        id: claude-code
+        timeout-minutes: 30  # ⚡ ステップレベルのタイムアウト
+        continue-on-error: false
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Max/Pro サブスクリプションの OAuth Token
+          # /install-github-app で自動設定
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: false  # jq parse error 回避のため無効化
+          prompt: |
+            Issue #${{ github.event.issue.number }} の要件に基づいて、以下の feature の要件定義を行ってください。
+
+            ## Feature名
+            ${{ steps.feature_info.outputs.feature_name }}
+
+            ## Issue情報
+            - タイトル: ${{ github.event.issue.title }}
+            - URL: ${{ github.event.issue.html_url }}
+
+            ## 追加要件・コメント
+            ${{ github.event.issue.body }}
+
+            ---
+
+            ## 実行手順
+
+            ### 1. 現在のブランチ確認
+            現在 `feature/${{ steps.feature_info.outputs.feature_name }}` ブランチにいることを確認してください。
+
+            ### 2. /kiro:spec-requirements の実行
+            ```bash
+            /kiro:spec-requirements ${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            ### 3. 生成確認
+            `.kiro/specs/${{ steps.feature_info.outputs.feature_name }}/requirements.md` が詳細化されたか確認してください。
+
+            ### 4. Git操作
+            **重要**: PRは作成せず、既存のブランチにコミット＆プッシュのみ行ってください。
+            ```bash
+            git add .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/
+            git commit -m "docs: Update requirements for ${{ steps.feature_info.outputs.feature_name }} (#${{ github.event.issue.number }})"
+            git push origin feature/${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            ## 注意事項
+            - ✅ **既存の作業ブランチを使用**: `feature/${{ steps.feature_info.outputs.feature_name }}`
+            - ✅ **変更をコミット＆プッシュ**
+            - ❌ **PRは作成しない**: 実装完了後に作成します
+          claude_args: "--max-turns 25 --dangerously-skip-permissions"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on Issue with Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const featureName = '${{ steps.feature_info.outputs.feature_name }}';
+            const branchName = `feature/${featureName}`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `✅ **/kiro:spec-requirements の実行が完了しました**
+
+              要件定義が完了し、作業ブランチに追加されました。
+
+              ## 更新された情報
+              - **Feature名**: \`${featureName}\`
+              - **ブランチ**: \`${branchName}\`
+              - **更新ファイル**: \`.kiro/specs/${featureName}/requirements.md\`
+
+              ## 次のステップ
+
+              ### 1. 要件定義をレビュー
+              [ブランチで確認](${{ github.server_url }}/${{ github.repository }}/blob/${branchName}/.kiro/specs/${featureName}/requirements.md)
+
+              ### 2. 3回反復レビューを実施（推奨）⭐
+              **高品質な仕様のため、反復レビューを強く推奨します！**
+
+              このIssueに \`spec-requirements-review\` ラベルを追加してください。
+              - ✅ サブエージェントによる詳細レビュー
+              - ✅ インターネットでベストプラクティスを調査
+              - ✅ 3回の反復で修正を実施
+              - ✅ 完全な要件定義ドキュメントが完成
+
+              ### 3. 承認処理
+              レビュー完了後、要件を承認する場合は \`spec.json\` の \`phase\` を \`requirements_approved\` に変更してください。
+
+              ### 4. 設計フェーズへ進む
+              このIssueに \`spec-design\` ラベルを追加してください。
+
+              または、ローカルで作業する場合：
+              \`\`\`bash
+              git checkout ${branchName}
+              # spec.json の phase を requirements_approved に変更
+              /kiro:spec-design ${featureName}
+              \`\`\``
+            });
+
+      - name: Add spec-requirements-review label and remove spec-requirements
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            // spec-requirements ラベルを削除
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'spec-requirements'
+              });
+            } catch (error) {
+              console.log('spec-requirements ラベルの削除に失敗:', error.message);
+            }
+
+            // spec-requirements-review ラベルを追加
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['spec-requirements-review']
+            });
+
+            console.log('✅ 次のフェーズ: spec-requirements-review を自動起動');
+
+      - name: Comment on Issue with Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `❌ **/kiro:spec-requirements の実行に失敗しました**
+
+              Feature name が見つからないか、実行中にエラーが発生しました。
+
+              ## 確認事項
+              - Issue本文に \`Feature: <feature-name>\` の行があるか確認
+              - Feature が既に初期化されているか確認（\`.kiro/specs/<feature-name>/\` が存在するか）
+
+              [ワークフローログを確認](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`
+            });

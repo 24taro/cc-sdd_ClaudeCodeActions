@@ -1,0 +1,207 @@
+name: Kiro Spec Init from Issue
+
+# Issueに特定のラベルが付けられたら、自動的に /kiro:spec-init を実行
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write  # 🔑 OIDC認証に必須
+
+jobs:
+  spec-init:
+    # "spec-init" ラベルが付けられた場合のみ実行
+    if: github.event.label.name == 'spec-init'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30  # ⚡ 30分でタイムアウト
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Claude Code Actionがコミット・PR作成できるように設定
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Claude Code - Kiro Spec Init
+        id: claude-code
+        timeout-minutes: 5  # ⚡ 5分でタイムアウト（セットアップ問題の早期検出）
+        continue-on-error: false  # エラー時は即座に失敗
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Max/Pro サブスクリプションの OAuth Token
+          # /install-github-app で自動設定
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: false  # jq parse error 回避のため無効化
+          prompt: |
+            以下のIssueの内容に基づいて /kiro:spec-init を実行してください。
+
+            ## Issue情報
+            - タイトル: ${{ github.event.issue.title }}
+            - Issue番号: #${{ github.event.issue.number }}
+            - URL: ${{ github.event.issue.html_url }}
+
+            ## Issue本文
+            ${{ github.event.issue.body }}
+
+            ---
+
+            ## プロジェクトコンテキスト
+            このプロジェクトは Spec-Driven Development (SDD) を採用しています。
+            - Steering ドキュメント（`.kiro/steering/`）: プロジェクト概要を常に参照
+            - 詳細設計書（`docs/`）: 必要に応じて参照
+            - 仕様管理（`.kiro/specs/`）: 機能ごとの要件・設計・タスク管理
+
+            ## 実行手順
+
+            ### 1. /kiro:spec-init の実行
+            Issue番号とIssue本文を渡して /kiro:spec-init を実行してください。
+            このコマンドは自動的に以下を行います：
+            - feature-name を生成
+            - `feature/issue-<issue番号>-<feature-name>` ブランチを作成・切り替え
+            - spec.json と requirements.md を生成
+
+            **Note**: ブランチ名に "issue-" を含めることで、GitHubの自動issue-branchリンク機能が有効になります。
+
+            ```bash
+            /kiro:spec-init ${{ github.event.issue.number }} <Issueの本文内容をそのまま渡す>
+            ```
+
+            ### 2. 生成確認
+            以下のファイルが正しく生成されたか確認してください：
+            - `.kiro/specs/<feature-name>/spec.json`
+            - `.kiro/specs/<feature-name>/requirements.md`
+
+            ### 3. Git操作
+            **重要**: PRは作成せず、ブランチにコミット＆プッシュのみ行ってください。
+            ```bash
+            git add .kiro/specs/<feature-name>/
+            git commit -m "feat: Initialize spec for #${{ github.event.issue.number }} - <feature-name>"
+            git push origin feature/issue-${{ github.event.issue.number }}-<feature-name>
+            ```
+
+            ## 注意事項
+            - ✅ **ブランチは自動作成**: `/kiro:spec-init` が `feature/issue-<issue番号>-<feature-name>` を作成
+            - ✅ **変更をコミット＆プッシュ**
+            - ❌ **PRは作成しない**: 実装完了後に作成します
+            - Max サブスクリプションを使用しているため、詳細なコンテキスト参照が可能です
+            - エラーが発生した場合は、ログを詳細に残してください
+          claude_args: "--max-turns 20 --dangerously-skip-permissions"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get feature name and branch from commit
+        if: success()
+        id: get_feature
+        run: |
+          # 最新コミットメッセージからfeature名を抽出
+          LATEST_COMMIT=$(git log --branches='feature/*' -1 --pretty=format:%s 2>/dev/null || echo "")
+          FEATURE_NAME=$(echo "$LATEST_COMMIT" | grep -oP '(?<= - )\S+$' || echo "unknown")
+
+          # ブランチ名から取得を試みる (feature/issue-<issue>-<name> 形式)
+          if [ "$FEATURE_NAME" = "unknown" ]; then
+            BRANCH_NAME=$(git branch -r | grep "feature/issue-${{ github.event.issue.number }}-" | head -1 | sed 's|.*origin/||' || echo "")
+            if [ -n "$BRANCH_NAME" ]; then
+              FEATURE_NAME=$(echo "$BRANCH_NAME" | sed 's|feature/issue-${{ github.event.issue.number }}-||')
+              echo "branch_name=${BRANCH_NAME}" >> $GITHUB_OUTPUT
+            fi
+          else
+            echo "branch_name=feature/issue-${{ github.event.issue.number }}-${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          fi
+
+          echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Detected feature name: ${FEATURE_NAME}"
+
+      - name: Comment on Issue with Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const featureName = '${{ steps.get_feature.outputs.feature_name }}';
+            const branchName = '${{ steps.get_feature.outputs.branch_name }}';
+            const issueNumber = '${{ github.event.issue.number }}';
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `✅ **/kiro:spec-init の実行が完了しました**
+
+              仕様の初期化が完了し、作業ブランチにコミットされました。
+
+              ## 生成された情報
+              - **Issue番号**: #${issueNumber}
+              - **Feature名**: \`${featureName}\`
+              - **ブランチ**: \`${branchName}\`
+              - **仕様ファイル**: \`.kiro/specs/${featureName}/\`
+
+              ## 生成されたファイル
+              - \`spec.json\` - 仕様のメタデータ（issue番号とブランチ名を含む）
+              - \`requirements.md\` - 初期要件定義
+
+              ## GitHub自動リンク
+              ブランチ名に \`issue-\` を含めているため、GitHubが自動的にこのissueとブランチをリンクします。
+
+              ## 次のステップ
+              要件定義フェーズに進むには、このIssueに \`spec-requirements\` ラベルを追加してください。
+
+              または、ローカルで作業する場合：
+              \`\`\`bash
+              git checkout ${branchName}
+              /kiro:spec-requirements ${featureName}
+              \`\`\`
+
+              ## ブランチで確認
+              [ブランチを確認](${{
+                github.server_url
+              }}/${{ github.repository }}/tree/${branchName})`
+            });
+
+      - name: Add spec-requirements label and remove spec-init
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            // spec-init ラベルを削除
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'spec-init'
+              });
+            } catch (error) {
+              console.log('spec-init ラベルの削除に失敗しました（既に削除済みの可能性）:', error.message);
+            }
+
+            // spec-requirements ラベルを追加
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['spec-requirements']
+            });
+
+            console.log('✅ spec-requirements ラベルを追加しました');
+
+      - name: Comment on Issue with Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `❌ **/kiro:spec-init の実行に失敗しました**
+
+              Claude Code による仕様初期化中にエラーが発生しました。
+              ワークフローのログを確認してください。
+
+              [ワークフローログを確認](${{
+                github.server_url
+              }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`
+            });

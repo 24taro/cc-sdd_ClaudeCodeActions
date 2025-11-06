@@ -1,0 +1,295 @@
+name: Kiro Spec Requirements Review
+
+# Issueに "spec-requirements-review" ラベルが付けられたら、要件定義を3回反復レビュー
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write  # 🔑 OIDC認証に必須
+
+jobs:
+  spec-requirements-review:
+    # "spec-requirements-review" ラベルが付けられた場合のみ実行
+    if: github.event.label.name == 'spec-requirements-review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50  # ⚡ 50分でタイムアウト（レビューは時間がかかる）
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract feature name from Issue
+        id: feature_info
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          # 1. Issue本文から feature-name を抽出を試みる
+          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+
+          # 2. Issue本文に見つからない場合、既存のfeatureブランチから取得
+          if [ -z "$FEATURE_NAME" ]; then
+            echo "Feature name not found in issue body, searching for feature branches..."
+            git fetch origin
+            FEATURE_BRANCH=$(git branch -r | grep 'origin/feature/' | sed 's|.*origin/feature/||' | head -1)
+
+            if [ -n "$FEATURE_BRANCH" ]; then
+              FEATURE_NAME="$FEATURE_BRANCH"
+              echo "Found feature branch: feature/${FEATURE_NAME}"
+            else
+              echo "::error::Feature name not found. Please ensure spec-init has been run, or add 'Feature: <feature-name>' to the issue body."
+              exit 1
+            fi
+          fi
+
+          echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Using feature name: ${FEATURE_NAME}"
+
+      - name: Checkout feature branch
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          git fetch origin
+          git checkout feature/${FEATURE_NAME}
+          git pull origin feature/${FEATURE_NAME}
+
+      - name: Run Claude Code - Requirements Review (3 iterations)
+        id: claude-code
+        timeout-minutes: 45  # ⚡ ステップレベルのタイムアウト
+        continue-on-error: false
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Max/Pro サブスクリプションの OAuth Token
+          # /install-github-app で自動設定
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: false  # jq parse error 回避のため無効化
+          prompt: |
+            Issue #${{ github.event.issue.number }} の要件定義ドキュメントを **3回反復レビュー**してください。
+
+            ## Feature名
+            ${{ steps.feature_info.outputs.feature_name }}
+
+            ## Issue情報
+            - タイトル: ${{ github.event.issue.title }}
+            - URL: ${{ github.event.issue.html_url }}
+
+            ---
+
+            ## レビュー＆修正プロセス（3回反復）
+
+            以下のプロセスを **3回繰り返して**、完全な要件定義ドキュメントを作成してください。
+
+            ### 各イテレーションで実行すること
+
+            #### 1. ドキュメント読み込み
+            ```bash
+            cat .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/requirements.md
+            ```
+
+            #### 2. サブエージェントによる詳細レビュー
+            **重要**: Task tool を使ってサブエージェントを起動し、以下の観点でレビューを実施してください。
+
+            レビュー観点：
+            - ✅ **完全性**: すべての機能要件が網羅されているか
+            - ✅ **明確性**: 曖昧な表現や解釈の余地がないか
+            - ✅ **一貫性**: 用語や表現が統一されているか
+            - ✅ **実現可能性**: 技術的に実装可能か
+            - ✅ **テスタビリティ**: テスト可能な形で記述されているか
+            - ✅ **ベストプラクティス**: 業界標準に沿っているか
+
+            #### 3. インターネット調査（必要に応じて）
+            WebSearch tool を使って、以下を調査してください：
+            - 類似機能のベストプラクティス
+            - 最新の業界標準
+            - セキュリティ・アクセシビリティの要件
+            - パフォーマンスの考慮事項
+
+            #### 4. 修正点の特定
+            サブエージェントのレビュー結果から、具体的な修正点をリストアップしてください。
+
+            #### 5. ドキュメント修正
+            特定した修正点をすべて反映して、requirements.md を更新してください。
+
+            ---
+
+            ## 実行手順
+
+            **重要**: 各イテレーションは完全に独立したサイクルとして実行してください。
+            修正後は必ず保存→再読み込みして、**新しいコンテキスト**でレビューします。
+
+            ### イテレーション1: 初回レビュー
+
+            1. **Read tool で requirements.md を読み込む**
+            2. Task tool でサブエージェントを起動:
+               ```
+               プロンプト: "以下の要件定義ドキュメントを詳細にレビューしてください。完全性、明確性、一貫性、実現可能性、テスタビリティの観点から問題点を指摘してください。"
+               ```
+            3. 必要に応じてWebSearchで調査
+            4. 修正点を特定してリストアップ
+            5. **Edit tool で requirements.md を修正**
+            6. **必ず Read tool で修正後のファイルを再読み込みして、変更が反映されているか確認**
+
+            ### イテレーション2: 2回目レビュー
+
+            1. **Read tool で最新の requirements.md を新しく読み込む**（前のコンテキストを破棄）
+            2. **Task tool で新しいサブエージェントを起動**（前回とは独立したレビュー）
+               ```
+               プロンプト: "この要件定義ドキュメントをレビューしてください。まだ残っている問題点や改善の余地を指摘してください。"
+               ```
+            3. 必要に応じてWebSearchで追加調査
+            4. 新たに見つかった修正点を特定
+            5. **Edit tool で requirements.md を修正**
+            6. **必ず Read tool で修正後のファイルを再読み込み**
+
+            ### イテレーション3: 最終レビュー
+
+            1. **Read tool で最新の requirements.md を新しく読み込む**（前のコンテキストを破棄）
+            2. **Task tool で新しいサブエージェントを起動**（最終チェック）
+               ```
+               プロンプト: "この要件定義ドキュメントの最終レビューを実施してください。品質基準を満たしているか確認してください。"
+               ```
+            3. 最後の微調整が必要であれば実施
+            4. **Edit tool で最終調整を反映**
+            5. **Read tool で完成版を読み込んで内容を確認**
+
+            ---
+
+            ## Git操作
+
+            すべてのイテレーション完了後、以下を実行してください：
+
+            ```bash
+            git add .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/requirements.md
+            git commit -m "docs: Review and refine requirements for ${{ steps.feature_info.outputs.feature_name }} (3 iterations, #${{ github.event.issue.number }})"
+            git push origin feature/${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            ## 注意事項
+
+            - ✅ **3回の反復レビューを必ず実施**
+            - ✅ **Task tool を使ってサブエージェントでレビュー**
+            - ✅ **WebSearch で最新情報を確認**
+            - ✅ **修正は段階的に実施**（1回で全て修正しない）
+            - ✅ **各イテレーションで改善を確認**
+            - ❌ **PRは作成しない**
+          claude_args: "--max-turns 40 --dangerously-skip-permissions"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on Issue with Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const featureName = '${{ steps.feature_info.outputs.feature_name }}';
+            const branchName = `feature/${featureName}`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `✅ **要件定義の3回反復レビューが完了しました**
+
+              要件定義ドキュメントが洗練され、高品質になりました。
+
+              ## レビュー完了情報
+              - **Feature名**: \`${featureName}\`
+              - **ブランチ**: \`${branchName}\`
+              - **更新ファイル**: \`.kiro/specs/${featureName}/requirements.md\`
+              - **レビュー回数**: 3回
+
+              ## 実施したレビュー
+              1. ✅ **完全性チェック** - すべての機能要件が網羅されているか
+              2. ✅ **明確性チェック** - 曖昧な表現がないか
+              3. ✅ **一貫性チェック** - 用語や表現が統一されているか
+              4. ✅ **実現可能性チェック** - 技術的に実装可能か
+              5. ✅ **ベストプラクティスチェック** - 業界標準に沿っているか
+
+              ## 洗練された要件定義を確認
+              [requirements.md を確認](${{ github.server_url }}/${{ github.repository }}/blob/${branchName}/.kiro/specs/${featureName}/requirements.md)
+
+              ## 次のステップ
+
+              ### 1. 要件を承認
+              要件定義を確認し、承認する場合は \`spec.json\` の \`phase\` を \`requirements_approved\` に変更してください。
+
+              ### 2. 設計フェーズへ進む
+              このIssueに \`spec-design\` ラベルを追加してください。
+
+              設計完了後も同様に \`spec-design-review\` ラベルで3回反復レビューを実施します。`
+            });
+
+      - name: Update phase to requirements_approved and trigger design
+        if: success()
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          SPEC_FILE=".kiro/specs/${FEATURE_NAME}/spec.json"
+
+          # spec.json の phase を requirements_approved に更新
+          if [ -f "$SPEC_FILE" ]; then
+            # jq で phase を更新
+            jq '.phase = "requirements_approved"' "$SPEC_FILE" > "${SPEC_FILE}.tmp"
+            mv "${SPEC_FILE}.tmp" "$SPEC_FILE"
+
+            # コミット＆プッシュ
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add "$SPEC_FILE"
+            git commit -m "chore: Approve requirements for ${FEATURE_NAME}"
+            git push origin feature/${FEATURE_NAME}
+
+            echo "✅ Phase updated to requirements_approved"
+          else
+            echo "⚠️ spec.json not found, skipping phase update"
+          fi
+
+      - name: Add spec-design label and remove spec-requirements-review
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            // spec-requirements-review ラベルを削除
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'spec-requirements-review'
+              });
+            } catch (error) {
+              console.log('spec-requirements-review ラベルの削除に失敗:', error.message);
+            }
+
+            // spec-design ラベルを追加
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['spec-design']
+            });
+
+            console.log('✅ 次のフェーズ: spec-design を自動起動');
+
+      - name: Comment on Issue with Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `❌ **要件定義レビューに失敗しました**
+
+              ## 確認事項
+              - Issue本文に \`Feature: <feature-name>\` の行があるか
+              - \`feature/<feature-name>\` ブランチが存在するか
+              - \`requirements.md\` が存在するか
+
+              [ワークフローログを確認](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`
+            });

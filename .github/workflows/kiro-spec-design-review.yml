@@ -1,0 +1,316 @@
+name: Kiro Spec Design Review
+
+# Issueに "spec-design-review" ラベルが付けられたら、技術設計を3回反復レビュー
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write  # 🔑 OIDC認証に必須
+
+jobs:
+  spec-design-review:
+    # "spec-design-review" ラベルが付けられた場合のみ実行
+    if: github.event.label.name == 'spec-design-review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60  # ⚡ 60分でタイムアウト（設計レビューは時間がかかる）
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract feature name from Issue
+        id: feature_info
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          # 1. Issue本文から feature-name を抽出を試みる
+          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+
+          # 2. Issue本文に見つからない場合、既存のfeatureブランチから取得
+          if [ -z "$FEATURE_NAME" ]; then
+            echo "Feature name not found in issue body, searching for feature branches..."
+            git fetch origin
+            FEATURE_BRANCH=$(git branch -r | grep 'origin/feature/' | sed 's|.*origin/feature/||' | head -1)
+
+            if [ -n "$FEATURE_BRANCH" ]; then
+              FEATURE_NAME="$FEATURE_BRANCH"
+              echo "Found feature branch: feature/${FEATURE_NAME}"
+            else
+              echo "::error::Feature name not found. Please ensure spec-init has been run, or add 'Feature: <feature-name>' to the issue body."
+              exit 1
+            fi
+          fi
+
+          echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Using feature name: ${FEATURE_NAME}"
+
+      - name: Checkout feature branch
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          git fetch origin
+          git checkout feature/${FEATURE_NAME}
+          git pull origin feature/${FEATURE_NAME}
+
+      - name: Run Claude Code - Design Review (3 iterations)
+        id: claude-code
+        timeout-minutes: 55  # ⚡ ステップレベルのタイムアウト
+        continue-on-error: false
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Max/Pro サブスクリプションの OAuth Token
+          # /install-github-app で自動設定
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: false  # jq parse error 回避のため無効化
+          prompt: |
+            Issue #${{ github.event.issue.number }} の技術設計ドキュメントを **3回反復レビュー**してください。
+
+            ## Feature名
+            ${{ steps.feature_info.outputs.feature_name }}
+
+            ## Issue情報
+            - タイトル: ${{ github.event.issue.title }}
+            - URL: ${{ github.event.issue.html_url }}
+
+            ---
+
+            ## レビュー＆修正プロセス（3回反復）
+
+            以下のプロセスを **3回繰り返して**、完全な技術設計ドキュメントを作成してください。
+
+            ### 各イテレーションで実行すること
+
+            #### 1. ドキュメント読み込み
+            ```bash
+            # 設計ドキュメントを読み込む
+            cat .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/design.md
+
+            # 要件定義も参照する
+            cat .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/requirements.md
+            ```
+
+            #### 2. サブエージェントによる詳細レビュー
+            **重要**: Task tool を使ってサブエージェントを起動し、以下の観点でレビューを実施してください。
+
+            レビュー観点：
+            - ✅ **要件との整合性**: requirements.md の要件をすべて満たしているか
+            - ✅ **アーキテクチャの妥当性**: システム設計が適切か
+            - ✅ **技術選定の妥当性**: 使用する技術スタックが適切か
+            - ✅ **スケーラビリティ**: 拡張性が考慮されているか
+            - ✅ **セキュリティ**: セキュリティリスクが考慮されているか
+            - ✅ **パフォーマンス**: パフォーマンス最適化が考慮されているか
+            - ✅ **保守性**: メンテナンスしやすい設計か
+            - ✅ **テスタビリティ**: テストしやすい設計か
+            - ✅ **プロジェクト規約との整合性**: docs/ の規約に準拠しているか
+
+            #### 3. プロジェクトドキュメントとの整合性確認
+            以下のドキュメントを参照し、プロジェクトの規約に沿っているか確認：
+            - `@docs/backendArchitecture.md` - バックエンドアーキテクチャ
+            - `@docs/backendCodingRules.md` - バックエンド規約
+            - `@docs/frontendArchitecture.md` - フロントエンドアーキテクチャ
+            - `@docs/frontendCodingRules.md` - フロントエンド規約
+            - `@docs/firestoreDatabase.md` - データベース設計
+            - `@docs/uiux.md` - UI/UX設計
+
+            #### 4. インターネット調査（必要に応じて）
+            WebSearch tool を使って、以下を調査してください：
+            - 類似アーキテクチャのベストプラクティス
+            - 最新の設計パターン
+            - セキュリティの脆弱性と対策
+            - パフォーマンス最適化手法
+
+            #### 5. 修正点の特定
+            サブエージェントのレビュー結果から、具体的な修正点をリストアップしてください。
+
+            #### 6. ドキュメント修正
+            特定した修正点をすべて反映して、design.md を更新してください。
+
+            ---
+
+            ## 実行手順
+
+            **重要**: 各イテレーションは完全に独立したサイクルとして実行してください。
+            修正後は必ず保存→再読み込みして、**新しいコンテキスト**でレビューします。
+
+            ### イテレーション1: 初回レビュー
+
+            1. **Read tool で design.md と requirements.md を読み込む**
+            2. プロジェクトドキュメント（docs/）を参照
+            3. Task tool でサブエージェントを起動:
+               ```
+               プロンプト: "以下の技術設計ドキュメントを詳細にレビューしてください。要件との整合性、アーキテクチャの妥当性、セキュリティ、パフォーマンス、保守性、テスタビリティの観点から問題点を指摘してください。また、プロジェクトのアーキテクチャドキュメント（Feature-Based Architecture、4層構造など）に準拠しているかも確認してください。"
+               ```
+            4. 必要に応じてWebSearchで調査
+            5. 修正点を特定してリストアップ
+            6. **Edit tool で design.md を修正**
+            7. **必ず Read tool で修正後のファイルを再読み込みして、変更が反映されているか確認**
+
+            ### イテレーション2: 2回目レビュー
+
+            1. **Read tool で最新の design.md を新しく読み込む**（前のコンテキストを破棄）
+            2. **Task tool で新しいサブエージェントを起動**（前回とは独立したレビュー）
+               ```
+               プロンプト: "この技術設計ドキュメントをレビューしてください。まだ残っている問題点や改善の余地を指摘してください。特にアーキテクチャパターン、データフロー、エラーハンドリングに注目してください。"
+               ```
+            3. 必要に応じてWebSearchで追加調査
+            4. 新たに見つかった修正点を特定
+            5. **Edit tool で design.md を修正**
+            6. **必ず Read tool で修正後のファイルを再読み込み**
+
+            ### イテレーション3: 最終レビュー
+
+            1. **Read tool で最新の design.md を新しく読み込む**（前のコンテキストを破棄）
+            2. **Task tool で新しいサブエージェントを起動**（最終チェック）
+               ```
+               プロンプト: "この技術設計ドキュメントの最終レビューを実施してください。品質基準を満たしているか、実装可能な設計になっているか確認してください。"
+               ```
+            3. 細部の調整（図の追加、説明の明確化など）が必要であれば実施
+            4. **Edit tool で最終調整を反映**
+            5. **Read tool で完成版を読み込んで内容を確認**
+
+            ---
+
+            ## Git操作
+
+            すべてのイテレーション完了後、以下を実行してください：
+
+            ```bash
+            git add .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/design.md
+            git commit -m "docs: Review and refine design for ${{ steps.feature_info.outputs.feature_name }} (3 iterations, #${{ github.event.issue.number }})"
+            git push origin feature/${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            ## 注意事項
+
+            - ✅ **3回の反復レビューを必ず実施**
+            - ✅ **Task tool を使ってサブエージェントでレビュー**
+            - ✅ **プロジェクトドキュメント（docs/）との整合性を確認**
+            - ✅ **WebSearch で最新の設計パターンを確認**
+            - ✅ **修正は段階的に実施**
+            - ✅ **各イテレーションで改善を確認**
+            - ❌ **PRは作成しない**
+          claude_args: "--max-turns 50 --dangerously-skip-permissions"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on Issue with Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const featureName = '${{ steps.feature_info.outputs.feature_name }}';
+            const branchName = `feature/${featureName}`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `✅ **技術設計の3回反復レビューが完了しました**
+
+              技術設計ドキュメントが洗練され、実装可能な高品質な設計になりました。
+
+              ## レビュー完了情報
+              - **Feature名**: \`${featureName}\`
+              - **ブランチ**: \`${branchName}\`
+              - **更新ファイル**: \`.kiro/specs/${featureName}/design.md\`
+              - **レビュー回数**: 3回
+
+              ## 実施したレビュー
+              1. ✅ **要件との整合性** - すべての要件を満たしているか
+              2. ✅ **アーキテクチャの妥当性** - システム設計が適切か
+              3. ✅ **技術選定の妥当性** - 技術スタックが適切か
+              4. ✅ **セキュリティ** - セキュリティリスクが考慮されているか
+              5. ✅ **パフォーマンス** - 最適化が考慮されているか
+              6. ✅ **保守性・テスタビリティ** - メンテナンスしやすいか
+              7. ✅ **プロジェクト規約との整合性** - docs/ の規約に準拠しているか
+
+              ## 洗練された設計を確認
+              [design.md を確認](${{ github.server_url }}/${{ github.repository }}/blob/${branchName}/.kiro/specs/${featureName}/design.md)
+
+              ## 次のステップ
+
+              ### 1. 設計を承認
+              技術設計を確認し、承認する場合は \`spec.json\` の \`phase\` を \`design_approved\` に変更してください。
+
+              ### 2. タスク分解フェーズへ進む
+              このIssueに \`spec-tasks\` ラベルを追加してください。
+
+              タスク分解完了後も同様に \`spec-tasks-review\` ラベルで3回反復レビューを実施します。`
+            });
+
+      - name: Update phase to design_approved and trigger tasks
+        if: success()
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          SPEC_FILE=".kiro/specs/${FEATURE_NAME}/spec.json"
+
+          # spec.json の phase を design_approved に更新
+          if [ -f "$SPEC_FILE" ]; then
+            # jq で phase を更新
+            jq '.phase = "design_approved"' "$SPEC_FILE" > "${SPEC_FILE}.tmp"
+            mv "${SPEC_FILE}.tmp" "$SPEC_FILE"
+
+            # コミット＆プッシュ
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add "$SPEC_FILE"
+            git commit -m "chore: Approve design for ${FEATURE_NAME}"
+            git push origin feature/${FEATURE_NAME}
+
+            echo "✅ Phase updated to design_approved"
+          else
+            echo "⚠️ spec.json not found, skipping phase update"
+          fi
+
+      - name: Add spec-tasks label and remove spec-design-review
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            // spec-design-review ラベルを削除
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'spec-design-review'
+              });
+            } catch (error) {
+              console.log('spec-design-review ラベルの削除に失敗:', error.message);
+            }
+
+            // spec-tasks ラベルを追加
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['spec-tasks']
+            });
+
+            console.log('✅ 次のフェーズ: spec-tasks を自動起動');
+
+      - name: Comment on Issue with Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `❌ **技術設計レビューに失敗しました**
+
+              ## 確認事項
+              - Issue本文に \`Feature: <feature-name>\` の行があるか
+              - \`feature/<feature-name>\` ブランチが存在するか
+              - \`design.md\` が存在するか
+              - \`requirements.md\` が存在するか
+
+              [ワークフローログを確認](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`
+            });

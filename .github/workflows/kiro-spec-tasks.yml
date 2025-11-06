@@ -1,0 +1,263 @@
+name: Kiro Spec Tasks from Issue
+
+# Issueに "spec-tasks" ラベルが付けられたら、自動的に /kiro:spec-tasks を実行
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write  # 🔑 OIDC認証に必須
+
+jobs:
+  spec-tasks:
+    # "spec-tasks" ラベルが付けられた場合のみ実行
+    if: github.event.label.name == 'spec-tasks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35  # ⚡ 35分でタイムアウト
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract feature name from Issue
+        id: feature_info
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          # 1. Issue本文から feature-name を抽出を試みる
+          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+
+          # 2. Issue本文に見つからない場合、既存のfeatureブランチから取得
+          if [ -z "$FEATURE_NAME" ]; then
+            echo "Feature name not found in issue body, searching for feature branches..."
+            git fetch origin
+            FEATURE_BRANCH=$(git branch -r | grep 'origin/feature/' | sed 's|.*origin/feature/||' | head -1)
+
+            if [ -n "$FEATURE_BRANCH" ]; then
+              FEATURE_NAME="$FEATURE_BRANCH"
+              echo "Found feature branch: feature/${FEATURE_NAME}"
+            else
+              echo "::error::Feature name not found. Please ensure spec-init has been run, or add 'Feature: <feature-name>' to the issue body."
+              exit 1
+            fi
+          fi
+
+          echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Using feature name: ${FEATURE_NAME}"
+
+      - name: Checkout feature branch
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          git fetch origin
+          git checkout feature/${FEATURE_NAME}
+          git pull origin feature/${FEATURE_NAME}
+
+      - name: Verify design approved
+        run: |
+          SPEC_FILE=".kiro/specs/${{ steps.feature_info.outputs.feature_name }}/spec.json"
+
+          if [ ! -f "$SPEC_FILE" ]; then
+            echo "::error::Spec file not found: $SPEC_FILE"
+            exit 1
+          fi
+
+          PHASE=$(jq -r '.phase' "$SPEC_FILE")
+
+          if [ "$PHASE" != "design_approved" ]; then
+            echo "::error::Design must be approved before tasks phase. Current phase: $PHASE"
+            echo "Please update spec.json phase to 'design_approved' first."
+            exit 1
+          fi
+
+          echo "✅ Design approved, proceeding with tasks generation"
+
+      - name: Run Claude Code - Kiro Spec Tasks
+        id: claude-code
+        timeout-minutes: 30  # ⚡ ステップレベルのタイムアウト
+        continue-on-error: false
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Max/Pro サブスクリプションの OAuth Token
+          # /install-github-app で自動設定
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: false  # jq parse error 回避のため無効化
+          prompt: |
+            Issue #${{ github.event.issue.number }} に基づいて、以下の feature の実装タスクを生成してください。
+
+            ## Feature名
+            ${{ steps.feature_info.outputs.feature_name }}
+
+            ## Issue情報
+            - タイトル: ${{ github.event.issue.title }}
+            - URL: ${{ github.event.issue.html_url }}
+
+            ## タスク分解の指針
+            ${{ github.event.issue.body }}
+
+            ---
+
+            ## 実行手順
+
+            ### 1. 現在のブランチ確認
+            現在 `feature/${{ steps.feature_info.outputs.feature_name }}` ブランチにいることを確認してください。
+
+            ### 2. /kiro:spec-tasks の実行
+            ```bash
+            /kiro:spec-tasks ${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            タスク生成時は以下に注意してください：
+            - requirements.md と design.md の内容を必ず参照
+            - 小さく、実装可能な単位に分割
+            - 各タスクに具体的なファイルパスを明記
+            - テストタスクも含める
+            - 依存関係を考慮した実装順序
+
+            ### 3. 生成確認
+            `.kiro/specs/${{ steps.feature_info.outputs.feature_name }}/tasks.md` が生成されたか確認してください。
+
+            ### 4. Git操作
+            **重要**: PRは作成せず、既存のブランチにコミット＆プッシュのみ行ってください。
+            ```bash
+            git add .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/
+            git commit -m "docs: Generate implementation tasks for ${{ steps.feature_info.outputs.feature_name }} (#${{ github.event.issue.number }})"
+            git push origin feature/${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            ## 注意事項
+            - ✅ **既存の作業ブランチを使用**: `feature/${{ steps.feature_info.outputs.feature_name }}`
+            - ✅ **変更をコミット＆プッシュ**
+            - ❌ **PRは作成しない**: 実装完了後に作成します
+            - PRは実装完了後、/kiro:spec-impl または手動で作成してください
+          claude_args: "--max-turns 25 --dangerously-skip-permissions"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on Issue with Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const featureName = '${{ steps.feature_info.outputs.feature_name }}';
+            const branchName = `feature/${featureName}`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `✅ **/kiro:spec-tasks の実行が完了しました**
+
+              実装タスクが生成され、実装準備が整いました！
+
+              ## 生成された情報
+              - **Feature名**: \`${featureName}\`
+              - **ブランチ**: \`${branchName}\`
+              - **生成ファイル**: \`.kiro/specs/${featureName}/tasks.md\`
+
+              ## タスク確認
+              [tasks.md を確認](${{ github.server_url }}/${{ github.repository }}/blob/${branchName}/.kiro/specs/${featureName}/tasks.md)
+
+              ## 次のステップ
+
+              ### 1. 3回反復レビューを実施（推奨）⭐
+              **高品質なタスクリストのため、反復レビューを強く推奨します！**
+
+              このIssueに \`spec-tasks-review\` ラベルを追加してください。
+              - ✅ サブエージェントによる詳細レビュー
+              - ✅ プロジェクト構造との整合性確認
+              - ✅ タスクの粒度と依存関係を最適化
+              - ✅ 3回の反復で修正を実施
+              - ✅ 完全な実装タスクリストが完成
+
+              ### 2. 実装開始
+
+              #### オプション1: GitHub Actions で自動実装（将来実装予定）
+              \`spec-impl\` ラベルを追加すると、Claude Code が自動で実装します。
+
+              #### オプション2: ローカルで実装
+              \`\`\`bash
+              git checkout ${branchName}
+
+              # TDD実装モードで開始する場合
+              /kiro:spec-impl ${featureName}
+
+              # または tasks.md を参照しながら手動で実装
+              \`\`\`
+
+              ### 実装完了後
+              実装が完了したら、以下のいずれかの方法でPRを作成してください：
+
+              **方法1: 手動でPR作成**
+              \`\`\`bash
+              gh pr create --base main --head ${branchName} \\
+                --title "[Feature] ${featureName}" \\
+                --body "Closes #${{ github.event.issue.number }}"
+              \`\`\`
+
+              **方法2: Claude Code でPR作成**
+              実装完了後、以下のコマンドを実行：
+              \`\`\`bash
+              /create-pr
+              \`\`\`
+
+              ## 仕様ファイル
+              すべての仕様がブランチに揃っています：
+              - ✅ \`spec.json\` - メタデータ
+              - ✅ \`requirements.md\` - 要件定義
+              - ✅ \`design.md\` - 技術設計
+              - ✅ \`tasks.md\` - 実装タスク
+
+              実装を始めましょう！ 🚀`
+            });
+
+      - name: Add spec-tasks-review label and remove spec-tasks
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            // spec-tasks ラベルを削除
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'spec-tasks'
+              });
+            } catch (error) {
+              console.log('spec-tasks ラベルの削除に失敗:', error.message);
+            }
+
+            // spec-tasks-review ラベルを追加
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['spec-tasks-review']
+            });
+
+            console.log('✅ 次のフェーズ: spec-tasks-review を自動起動');
+
+      - name: Comment on Issue with Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `❌ **/kiro:spec-tasks の実行に失敗しました**
+
+              ## 確認事項
+              - Issue本文に \`Feature: <feature-name>\` の行があるか
+              - \`.kiro/specs/<feature-name>/spec.json\` の \`phase\` が \`design_approved\` になっているか
+              - design.md が存在し、完全な設計が記載されているか
+
+              [ワークフローログを確認](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`
+            });

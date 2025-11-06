@@ -1,0 +1,94 @@
+name: 📝 仕様の次フェーズ実行 (Kiro Next Phase)
+description: 既存の仕様を次のフェーズ（要件定義/設計/タスク分解）に進めます
+title: "[Spec] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 仕様の次フェーズ実行
+
+        既に初期化された仕様を次のフェーズに進めるためのテンプレートです。
+
+  - type: input
+    id: feature-name
+    attributes:
+      label: Feature名
+      description: 対象の feature 名を kebab-case で入力してください
+      placeholder: "例: user-profile-edit"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: phase
+    attributes:
+      label: 実行するフェーズ
+      description: 次に実行するフェーズを選択してください
+      options:
+        - 要件定義 (spec-requirements)
+        - 設計 (spec-design)
+        - タスク分解 (spec-tasks)
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-instructions
+    attributes:
+      label: 追加の指示・要望
+      description: Claude Code に対する追加の指示や要望があれば記載してください
+      placeholder: |
+        例:
+        - パフォーマンスを最優先に設計してください
+        - アクセシビリティを重視してください
+        - 既存の UserProfile コンポーネントを再利用してください
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+
+        ## 📋 使い方
+
+        ### ステップ1: Feature 情報の記載
+        上記フォームに feature 名と実行するフェーズを入力してください。
+
+        ### ステップ2: Issue 本文に Feature 名を明記
+        Issue作成後、本文の最初に以下の行を**必ず**追加してください：
+
+        ```
+        Feature: <feature-name>
+        ```
+
+        例:
+        ```
+        Feature: user-profile-edit
+        ```
+
+        ### ステップ3: 適切なラベルを付与
+        選択したフェーズに応じて、以下のラベルを付与してください：
+
+        - **要件定義**: `spec-requirements` ラベル
+        - **設計**: `spec-design` ラベル
+        - **タスク分解**: `spec-tasks` ラベル
+
+        ### ステップ4: 実行前の確認
+
+        #### 要件定義フェーズの場合
+        - ✅ `/kiro:spec-init` が完了している
+        - ✅ `.kiro/specs/<feature-name>/spec.json` が存在する
+
+        #### 設計フェーズの場合
+        - ✅ 要件定義が完了している
+        - ✅ `spec.json` の `phase` が `requirements_approved` になっている
+
+        #### タスク分解フェーズの場合
+        - ✅ 設計が完了している
+        - ✅ `spec.json` の `phase` が `design_approved` になっている
+
+        ---
+
+        ## ⚠️ 注意事項
+
+        - フェーズは順番に進める必要があります（スキップ不可）
+        - 各フェーズ完了後、必ず人間がレビュー・承認してください
+        - 承認後、`spec.json` の `phase` を手動で更新してください

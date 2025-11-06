@@ -1,0 +1,92 @@
+name: 🚀 新機能の仕様初期化 (Kiro Spec Init)
+description: 新しい機能の仕様を初期化して、SDD ワークフローを開始します
+title: "[Feature] "
+labels: ["spec-init"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 新機能の仕様初期化
+
+        このテンプレートを使用して、新しい機能の仕様を初期化します。
+        `spec-init` ラベルが自動的に付与され、GitHub Actions で `/kiro:spec-init` が実行されます。
+
+  - type: input
+    id: feature-name
+    attributes:
+      label: 機能名
+      description: 実装する機能の名前（例: ユーザープロフィール編集機能）
+      placeholder: "例: ユーザープロフィール編集機能"
+    validations:
+      required: true
+
+  - type: textarea
+    id: overview
+    attributes:
+      label: 機能概要
+      description: 機能の目的と概要を簡潔に説明してください
+      placeholder: |
+        ユーザーが自分のプロフィール情報（名前、メールアドレス、アバター画像）を編集できる機能。
+        編集内容は Firestore の users コレクションに保存され、リアルタイムで反映される。
+    validations:
+      required: true
+
+  - type: textarea
+    id: requirements
+    attributes:
+      label: 主要な要件
+      description: 実装すべき主要な機能要件をリストアップしてください
+      placeholder: |
+        - 名前、メールアドレス、アバター画像を編集可能にする
+        - 変更内容のバリデーションを実装する
+        - 画像は Firebase Storage にアップロードする
+        - 保存後、ユーザーにフィードバックを表示する
+    validations:
+      required: true
+
+  - type: textarea
+    id: technical-requirements
+    attributes:
+      label: 技術要件
+      description: 使用する技術スタック、ライブラリ、パターンがあれば記載してください
+      placeholder: |
+        - React Hook Form を使用したフォーム管理
+        - Firebase Storage で画像アップロード
+        - Zod によるバリデーション
+        - React Router v7 でルーティング
+
+  - type: dropdown
+    id: stack
+    attributes:
+      label: 実装スタック
+      description: この機能が関連する領域を選択してください（複数選択可）
+      multiple: true
+      options:
+        - フロントエンド（React）
+        - バックエンド（Firebase Functions）
+        - データベース（Firestore）
+        - ストレージ（Firebase Storage）
+        - 認証（Firebase Auth）
+        - UI/UX
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: 追加のコンテキスト
+      description: その他、参考になる情報があれば記載してください
+      placeholder: |
+        - 参考UI: https://example.com/profile-edit
+        - 関連ドキュメント: docs/frontendArchitecture.md
+        - 既存の類似機能: ユーザー登録フォーム
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+
+        ## 📋 次のステップ
+
+        1. この Issue を作成すると、自動的に GitHub Actions が実行されます
+        2. Claude Code が `.kiro/specs/<feature-name>/` に仕様ファイルを生成します
+        3. 新しいPRが作成されるので、レビューしてください
+        4. 承認後、`spec-requirements` ラベルを付けて要件定義フェーズに進みます

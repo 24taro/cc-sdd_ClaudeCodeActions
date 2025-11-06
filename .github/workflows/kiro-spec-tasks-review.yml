@@ -1,0 +1,329 @@
+name: Kiro Spec Tasks Review
+
+# Issueに "spec-tasks-review" ラベルが付けられたら、実装タスクを3回反復レビュー
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write  # 🔑 OIDC認証に必須
+
+jobs:
+  spec-tasks-review:
+    # "spec-tasks-review" ラベルが付けられた場合のみ実行
+    if: github.event.label.name == 'spec-tasks-review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55  # ⚡ 55分でタイムアウト
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract feature name from Issue
+        id: feature_info
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          # 1. Issue本文から feature-name を抽出を試みる
+          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+
+          # 2. Issue本文に見つからない場合、既存のfeatureブランチから取得
+          if [ -z "$FEATURE_NAME" ]; then
+            echo "Feature name not found in issue body, searching for feature branches..."
+            git fetch origin
+            FEATURE_BRANCH=$(git branch -r | grep 'origin/feature/' | sed 's|.*origin/feature/||' | head -1)
+
+            if [ -n "$FEATURE_BRANCH" ]; then
+              FEATURE_NAME="$FEATURE_BRANCH"
+              echo "Found feature branch: feature/${FEATURE_NAME}"
+            else
+              echo "::error::Feature name not found. Please ensure spec-init has been run, or add 'Feature: <feature-name>' to the issue body."
+              exit 1
+            fi
+          fi
+
+          echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Using feature name: ${FEATURE_NAME}"
+
+      - name: Checkout feature branch
+        run: |
+          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
+          git fetch origin
+          git checkout feature/${FEATURE_NAME}
+          git pull origin feature/${FEATURE_NAME}
+
+      - name: Run Claude Code - Tasks Review (3 iterations)
+        id: claude-code
+        timeout-minutes: 50  # ⚡ ステップレベルのタイムアウト
+        continue-on-error: false
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Max/Pro サブスクリプションの OAuth Token
+          # /install-github-app で自動設定
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          show_full_output: false  # jq parse error 回避のため無効化
+          prompt: |
+            Issue #${{ github.event.issue.number }} の実装タスクドキュメントを **3回反復レビュー**してください。
+
+            ## Feature名
+            ${{ steps.feature_info.outputs.feature_name }}
+
+            ## Issue情報
+            - タイトル: ${{ github.event.issue.title }}
+            - URL: ${{ github.event.issue.html_url }}
+
+            ---
+
+            ## レビュー＆修正プロセス（3回反復）
+
+            以下のプロセスを **3回繰り返して**、完全な実装タスクドキュメントを作成してください。
+
+            ### 各イテレーションで実行すること
+
+            #### 1. ドキュメント読み込み
+            ```bash
+            # タスクドキュメントを読み込む
+            cat .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/tasks.md
+
+            # 設計と要件も参照する
+            cat .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/design.md
+            cat .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/requirements.md
+            ```
+
+            #### 2. サブエージェントによる詳細レビュー
+            **重要**: Task tool を使ってサブエージェントを起動し、以下の観点でレビューを実施してください。
+
+            レビュー観点：
+            - ✅ **完全性**: design.md のすべての要素がタスクに分解されているか
+            - ✅ **粒度の適切性**: 各タスクが適切な大きさか（大きすぎず、小さすぎず）
+            - ✅ **依存関係**: タスクの実行順序が適切か
+            - ✅ **ファイルパスの正確性**: 記載されたファイルパスがプロジェクト構造と一致しているか
+            - ✅ **実装可能性**: 各タスクが明確で実装可能か
+            - ✅ **テストタスクの包含**: ユニットテスト、統合テストのタスクが含まれているか
+            - ✅ **エラーハンドリング**: エラーハンドリングのタスクが含まれているか
+            - ✅ **ドキュメント化**: コメント・ドキュメント追加のタスクが含まれているか
+
+            #### 3. プロジェクト構造の確認
+            Glob tool を使って、記載されているファイルパスが実際のプロジェクト構造と一致しているか確認してください：
+            ```bash
+            # 例: フロントエンドコンポーネントの構造確認
+            ls -la src/features/
+            ls -la src/shared/components/
+
+            # バックエンドの構造確認
+            ls -la functions/src/
+            ```
+
+            #### 4. インターネット調査（必要に応じて）
+            WebSearch tool を使って、以下を調査してください：
+            - TDD（テスト駆動開発）のベストプラクティス
+            - タスク分解の手法
+            - 実装順序の最適化
+
+            #### 5. 修正点の特定
+            サブエージェントのレビュー結果から、具体的な修正点をリストアップしてください。
+
+            #### 6. ドキュメント修正
+            特定した修正点をすべて反映して、tasks.md を更新してください。
+
+            ---
+
+            ## 実行手順
+
+            **重要**: 各イテレーションは完全に独立したサイクルとして実行してください。
+            修正後は必ず保存→再読み込みして、**新しいコンテキスト**でレビューします。
+
+            ### イテレーション1: 初回レビュー
+
+            1. **Read tool で tasks.md、design.md、requirements.md を読み込む**
+            2. プロジェクト構造を確認（Glob、ls）
+            3. Task tool でサブエージェントを起動:
+               ```
+               プロンプト: "以下の実装タスクドキュメントを詳細にレビューしてください。完全性、粒度の適切性、依存関係、ファイルパスの正確性、実装可能性、テストタスクの包含の観点から問題点を指摘してください。"
+               ```
+            4. 必要に応じてWebSearchで調査
+            5. 修正点を特定してリストアップ
+            6. **Edit tool で tasks.md を修正**
+            7. **必ず Read tool で修正後のファイルを再読み込みして、変更が反映されているか確認**
+
+            ### イテレーション2: 2回目レビュー
+
+            1. **Read tool で最新の tasks.md を新しく読み込む**（前のコンテキストを破棄）
+            2. **Task tool で新しいサブエージェントを起動**（前回とは独立したレビュー）
+               ```
+               プロンプト: "この実装タスクドキュメントをレビューしてください。タスクの順序、依存関係、粒度が適切か確認し、改善点を指摘してください。"
+               ```
+            3. 必要に応じてWebSearchで追加調査
+            4. タスクの順序や依存関係を最適化
+            5. **Edit tool で tasks.md を修正**
+            6. **必ず Read tool で修正後のファイルを再読み込み**
+
+            ### イテレーション3: 最終レビュー
+
+            1. **Read tool で最新の tasks.md を新しく読み込む**（前のコンテキストを破棄）
+            2. **Task tool で新しいサブエージェントを起動**（最終チェック）
+               ```
+               プロンプト: "この実装タスクドキュメントの最終レビューを実施してください。すべてのタスクが明確で実装可能か、チェックリスト形式として完成しているか確認してください。"
+               ```
+            3. タスクの説明を明確化
+            4. **Edit tool で最終調整を反映**
+            5. **Read tool で完成版を読み込んで内容を確認**
+
+            ---
+
+            ## Git操作
+
+            すべてのイテレーション完了後、以下を実行してください：
+
+            ```bash
+            git add .kiro/specs/${{ steps.feature_info.outputs.feature_name }}/tasks.md
+            git commit -m "docs: Review and refine tasks for ${{ steps.feature_info.outputs.feature_name }} (3 iterations, #${{ github.event.issue.number }})"
+            git push origin feature/${{ steps.feature_info.outputs.feature_name }}
+            ```
+
+            ## 注意事項
+
+            - ✅ **3回の反復レビューを必ず実施**
+            - ✅ **Task tool を使ってサブエージェントでレビュー**
+            - ✅ **プロジェクト構造との整合性を確認**（Glob、ls）
+            - ✅ **WebSearch で最新のTDDプラクティスを確認**
+            - ✅ **修正は段階的に実施**
+            - ✅ **各イテレーションで改善を確認**
+            - ❌ **PRは作成しない**
+          claude_args: "--max-turns 45 --dangerously-skip-permissions"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Comment on Issue with Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const featureName = '${{ steps.feature_info.outputs.feature_name }}';
+            const branchName = `feature/${featureName}`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `✅ **実装タスクの3回反復レビューが完了しました**
+
+              実装タスクが洗練され、すぐに実装開始できる状態になりました！
+
+              ## レビュー完了情報
+              - **Feature名**: \`${featureName}\`
+              - **ブランチ**: \`${branchName}\`
+              - **更新ファイル**: \`.kiro/specs/${featureName}/tasks.md\`
+              - **レビュー回数**: 3回
+
+              ## 実施したレビュー
+              1. ✅ **完全性** - すべての要素がタスクに分解されているか
+              2. ✅ **粒度の適切性** - タスクサイズが適切か
+              3. ✅ **依存関係** - 実行順序が最適か
+              4. ✅ **ファイルパスの正確性** - プロジェクト構造と一致しているか
+              5. ✅ **テストタスクの包含** - テストが含まれているか
+              6. ✅ **実装可能性** - 明確で実装可能か
+
+              ## 洗練されたタスクリストを確認
+              [tasks.md を確認](${{ github.server_url }}/${{ github.repository }}/blob/${branchName}/.kiro/specs/${featureName}/tasks.md)
+
+              ## 次のステップ - 実装開始！
+
+              すべての仕様ドキュメントが揃い、レビューも完了しました。実装を開始しましょう！
+
+              ### オプション1: ローカルで実装
+              \`\`\`bash
+              git checkout ${branchName}
+
+              # TDD実装モードで開始
+              /kiro:spec-impl ${featureName}
+
+              # または tasks.md を参照しながら手動で実装
+              \`\`\`
+
+              ### オプション2: GitHub Actions で自動実装（将来実装予定）
+              \`spec-impl\` ラベルを追加すると、Claude Code が自動で実装します。
+
+              ### 実装完了後
+              \`\`\`bash
+              # PRを作成
+              gh pr create --base main --head ${branchName} \\
+                --title "[Feature] ${featureName}" \\
+                --body "Closes #${{ github.event.issue.number }}"
+              \`\`\`
+
+              ## 📋 完成した仕様一覧
+              - ✅ \`spec.json\` - メタデータ
+              - ✅ \`requirements.md\` - 要件定義（レビュー済み）
+              - ✅ \`design.md\` - 技術設計（レビュー済み）
+              - ✅ \`tasks.md\` - 実装タスク（レビュー済み）
+
+              実装を始めましょう！ 🚀`
+            });
+
+      - name: Remove spec-tasks-review label (workflow complete)
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            // spec-tasks-review ラベルを削除（すべての自動フェーズ完了）
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'spec-tasks-review'
+              });
+              console.log('✅ すべての仕様フェーズが完了しました');
+            } catch (error) {
+              console.log('spec-tasks-review ラベルの削除に失敗:', error.message);
+            }
+
+            // 実装準備完了のコメント
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `🎉 **すべての仕様フェーズが完了しました！**
+
+              自動ワークフローによる以下のフェーズがすべて完了しました：
+              - ✅ spec-init - 仕様初期化
+              - ✅ spec-requirements - 要件定義
+              - ✅ spec-requirements-review - 要件レビュー（3回反復）
+              - ✅ spec-design - 技術設計
+              - ✅ spec-design-review - 設計レビュー（3回反復）
+              - ✅ spec-tasks - タスク分解
+              - ✅ spec-tasks-review - タスクレビュー（3回反復）
+
+              ## 🚀 次のアクション：実装開始
+
+              高品質な仕様がすべて揃いました。実装を開始してください！
+
+              実装方法については、上記のコメントを参照してください。`
+            });
+
+      - name: Comment on Issue with Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `❌ **実装タスクレビューに失敗しました**
+
+              ## 確認事項
+              - Issue本文に \`Feature: <feature-name>\` の行があるか
+              - \`feature/<feature-name>\` ブランチが存在するか
+              - \`tasks.md\` が存在するか
+              - \`design.md\` と \`requirements.md\` が存在するか
+
+              [ワークフローログを確認](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`
+            });
