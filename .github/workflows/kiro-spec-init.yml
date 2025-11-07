@@ -55,36 +55,93 @@ jobs:
             - 詳細設計書（`docs/`）: 必要に応じて参照
             - 仕様管理（`.kiro/specs/`）: 機能ごとの要件・設計・タスク管理
 
+            ## ⚠️ 重要: ブランチ命名規則
+
+            **必須**: ブランチ名は必ず以下の形式で作成してください：
+            ```
+            feature/issue-${{ github.event.issue.number }}-<feature-name>
+            ```
+
+            例: Issue #${{ github.event.issue.number }} の場合
+            - ✅ 正しい: `feature/issue-${{ github.event.issue.number }}-docker-compose-setup`
+            - ✅ 正しい: `feature/issue-${{ github.event.issue.number }}-user-auth-flow`
+            - ❌ 間違い: `feature/docker-compose-setup` (Issue番号なし)
+            - ❌ 間違い: `feature/issue-docker-compose-setup` (番号なし)
+
+            **理由**:
+            - GitHubがIssueとブランチを自動リンク
+            - CIワークフローがブランチを正確に特定
+            - spec.jsonのbranch_nameとの一貫性
+
             ## 実行手順
 
             ### 1. /kiro:spec-init の実行
-            Issue番号とIssue本文を渡して /kiro:spec-init を実行してください。
-            このコマンドは自動的に以下を行います：
-            - feature-name を生成
-            - `feature/issue-<issue番号>-<feature-name>` ブランチを作成・切り替え
-            - spec.json と requirements.md を生成
-
-            **Note**: ブランチ名に "issue-" を含めることで、GitHubの自動issue-branchリンク機能が有効になります。
+            Issue番号 `${{ github.event.issue.number }}` とIssue本文を渡して /kiro:spec-init を実行してください。
 
             ```bash
-            /kiro:spec-init ${{ github.event.issue.number }} <Issueの本文内容をそのまま渡す>
+            /kiro:spec-init ${{ github.event.issue.number }} "${{ github.event.issue.body }}"
             ```
 
+            このコマンドは自動的に以下を行います：
+            - Issue内容から適切な feature-name を生成
+            - **必ず** `feature/issue-${{ github.event.issue.number }}-<feature-name>` 形式でブランチを作成・切り替え
+            - spec.json と requirements.md を生成
+            - spec.json に正しい issue_number と branch_name を記録
+
             ### 2. 生成確認
-            以下のファイルが正しく生成されたか確認してください：
+            以下を確認してください：
+
+            #### ブランチ名の確認
+            ```bash
+            git branch --show-current
+            ```
+            期待される出力: `feature/issue-${{ github.event.issue.number }}-<feature-name>`
+
+            #### ファイルの確認
+            ```bash
+            ls -la .kiro/specs/<feature-name>/
+            cat .kiro/specs/<feature-name>/spec.json
+            ```
+
+            以下が正しく生成されているか確認：
             - `.kiro/specs/<feature-name>/spec.json`
             - `.kiro/specs/<feature-name>/requirements.md`
 
+            #### spec.json の検証
+            spec.json に以下が正しく記録されているか確認：
+            ```json
+            {
+              "feature_name": "<feature-name>",
+              "issue_number": ${{ github.event.issue.number }},
+              "branch_name": "feature/issue-${{ github.event.issue.number }}-<feature-name>"
+            }
+            ```
+
             ### 3. Git操作
             **重要**: PRは作成せず、ブランチにコミット＆プッシュのみ行ってください。
+
+            現在のブランチ名を取得し、そのブランチにプッシュしてください：
             ```bash
-            git add .kiro/specs/<feature-name>/
-            git commit -m "feat: Initialize spec for #${{ github.event.issue.number }} - <feature-name>"
-            git push origin feature/issue-${{ github.event.issue.number }}-<feature-name>
+            CURRENT_BRANCH=$(git branch --show-current)
+            FEATURE_NAME=$(echo "$CURRENT_BRANCH" | sed 's|feature/issue-${{ github.event.issue.number }}-||')
+
+            # ブランチ名の検証
+            if [[ ! "$CURRENT_BRANCH" =~ ^feature/issue-${{ github.event.issue.number }}- ]]; then
+              echo "❌ エラー: ブランチ名が規則に従っていません"
+              echo "現在のブランチ: $CURRENT_BRANCH"
+              echo "期待される形式: feature/issue-${{ github.event.issue.number }}-<feature-name>"
+              exit 1
+            fi
+
+            # コミット＆プッシュ
+            git add .kiro/specs/${FEATURE_NAME}/
+            git commit -m "feat: Initialize spec for #${{ github.event.issue.number }} - ${FEATURE_NAME}"
+            git push origin ${CURRENT_BRANCH}
             ```
 
             ## 注意事項
-            - ✅ **ブランチは自動作成**: `/kiro:spec-init` が `feature/issue-<issue番号>-<feature-name>` を作成
+            - ✅ **必須**: ブランチ名に `issue-${{ github.event.issue.number }}-` を含める
+            - ✅ **spec.jsonの正確性**: issue_number と branch_name が正しいか確認
             - ✅ **変更をコミット＆プッシュ**
             - ❌ **PRは作成しない**: 実装完了後に作成します
             - Max サブスクリプションを使用しているため、詳細なコンテキスト参照が可能です

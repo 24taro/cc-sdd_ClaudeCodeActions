@@ -30,35 +30,48 @@ jobs:
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
-          # 1. Issue本文から feature-name を抽出を試みる（例: Feature: user-profile-edit）
-          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+          git fetch origin
 
-          # 2. Issue本文に見つからない場合、既存のfeatureブランチから取得
-          if [ -z "$FEATURE_NAME" ]; then
-            echo "Feature name not found in issue body, searching for feature branches..."
-            git fetch origin
+          # 1. このIssueに関連するブランチを見つける
+          BRANCH=$(git branch -r | grep "origin/feature/issue-${{ github.event.issue.number }}-" | head -1 | sed 's|.*origin/||' || echo "")
 
-            # このIssueに関連するfeatureブランチを探す（最新のものを使用）
-            FEATURE_BRANCH=$(git branch -r | grep 'origin/feature/' | sed 's|.*origin/feature/||' | head -1)
+          # 2. ブランチが存在する場合、spec.jsonからfeature_name と branch_name を読み取る
+          if [ -n "$BRANCH" ]; then
+            echo "Found branch: ${BRANCH}"
+            git checkout $BRANCH 2>/dev/null || git checkout -b $BRANCH
 
-            if [ -n "$FEATURE_BRANCH" ]; then
-              FEATURE_NAME="$FEATURE_BRANCH"
-              echo "Found feature branch: feature/${FEATURE_NAME}"
-            else
-              echo "::error::Feature name not found. Please ensure spec-init has been run, or add 'Feature: <feature-name>' to the issue body."
-              exit 1
+            # spec.jsonからfeature_nameとbranch_nameを取得
+            SPEC_FILE=$(find .kiro/specs -name "spec.json" -type f 2>/dev/null | head -1)
+            if [ -n "$SPEC_FILE" ]; then
+              FEATURE_NAME=$(jq -r '.feature_name' "$SPEC_FILE" 2>/dev/null || echo "")
+              BRANCH_NAME=$(jq -r '.branch_name' "$SPEC_FILE" 2>/dev/null || echo "")
+
+              if [ -n "$FEATURE_NAME" ] && [ "$FEATURE_NAME" != "null" ]; then
+                echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
+                echo "branch_name=${BRANCH_NAME}" >> $GITHUB_OUTPUT
+                echo "✅ Found from spec.json: feature=${FEATURE_NAME}, branch=${BRANCH_NAME}"
+                exit 0
+              fi
             fi
           fi
 
+          # 3. フォールバック: Issue本文から抽出
+          FEATURE_NAME=$(echo "$ISSUE_BODY" | grep -oP '(?<=Feature:\s*)\S+' || echo "")
+
+          if [ -z "$FEATURE_NAME" ]; then
+            echo "::error::Feature name not found. Please add 'Feature: <feature-name>' to the issue body."
+            exit 1
+          fi
+
           echo "feature_name=${FEATURE_NAME}" >> $GITHUB_OUTPUT
-          echo "Using feature name: ${FEATURE_NAME}"
+          echo "branch_name=feature/issue-${{ github.event.issue.number }}-${FEATURE_NAME}" >> $GITHUB_OUTPUT
+          echo "Using feature name from issue body: ${FEATURE_NAME}"
 
       - name: Checkout feature branch
         run: |
-          FEATURE_NAME="${{ steps.feature_info.outputs.feature_name }}"
-          git fetch origin
-          git checkout feature/${FEATURE_NAME} || git checkout -b feature/${FEATURE_NAME}
-          git pull origin feature/${FEATURE_NAME} || true
+          BRANCH="${{ steps.feature_info.outputs.branch_name }}"
+          git checkout $BRANCH
+          git pull origin $BRANCH || true
 
       - name: Run Claude Code - Kiro Spec Requirements
         id: claude-code
